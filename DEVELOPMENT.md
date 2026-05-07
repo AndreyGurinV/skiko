@@ -44,3 +44,25 @@ Don't run any background tasks, click mouse, or press keys during the tests. Oth
 #### Run samples
 - First follow the instruction here: [Building JVM bindings](#building-jvm-bindings)
 - `./gradlew :SkiaAwtSample:run`
+
+#### Linux arm64 external texture smoke
+
+For external video texture smoke checks on RK3588/Linux arm64:
+
+1. Build arm64 runtime artifacts:
+   ```
+   ./gradlew :skiko:skikoJvmRuntimeJarLinuxArm64 -Pskiko.arch=arm64
+   ```
+   If you build on Linux x64, configure an arm64 sysroot/toolchain with arm64 variants of `libGL`, `libX11`, `libfontconfig`, and `libEGL`.
+
+2. Run the arm64 smoke test:
+   ```
+   ./gradlew :skiko:awtTest \
+     --tests org.jetbrains.skia.video.ExternalVideoLinuxArm64SmokeTest \
+     -Dskiko.renderApi=OPENGL
+   ```
+
+3. In test output look for:
+   - `video_smoke backend=OPENGL_TEXTURE_2D path=external_texture ...`
+   - successful checkerboard assertions
+   - release callback counter equals `1`

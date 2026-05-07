@@ -1,7 +1,13 @@
 #include <jni.h>
 #include <stdlib.h>
+#include <stdint.h>
 
 #include "SkString.h"
+
+#if defined(SK_GL) && defined(__linux__)
+#include <GL/glx.h>
+#include <X11/Xlib.h>
+#endif
 
 extern "C" JNIEXPORT void JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt__1nFillByteArrayOf5
 (JNIEnv* env, jclass jclass, jbyteArray jbarray) {
@@ -90,3 +96,142 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_
 
     return reinterpret_cast<jlong>(mem);
 }
+
+#if defined(SK_GL) && defined(__linux__)
+namespace {
+struct TestGlContextJvm {
+    Display* display;
+    GLXWindow surface;
+    GLXContext context;
+    Window window;
+};
+
+static Bool waitForWindow(Display* dpy, XEvent* event, XPointer arg) {
+    return (event->xmap.window == (Window)arg) && (event->type == MapNotify);
+}
+
+static void deleteTestGlContextJvm(TestGlContextJvm* instance) {
+    if (instance == nullptr) return;
+    glXMakeContextCurrent(instance->display, None, None, nullptr);
+    glXDestroyWindow(instance->display, instance->surface);
+    glXDestroyContext(instance->display, instance->context);
+    XDestroyWindow(instance->display, instance->window);
+    XCloseDisplay(instance->display);
+    delete instance;
+}
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nCreate
+(JNIEnv* env, jclass jclass) {
+    const int glxContextAttribs[] {
+        GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT,
+        GLX_RENDER_TYPE, GLX_RGBA_BIT,
+        GLX_DOUBLEBUFFER, True,
+        GLX_RED_SIZE, 8,
+        GLX_GREEN_SIZE, 8,
+        GLX_BLUE_SIZE, 8,
+        None
+    };
+
+    Display* display = XOpenDisplay(nullptr);
+    if (display == nullptr) {
+        return 0;
+    }
+
+    int numConfigs = 0;
+    GLXFBConfig* fbConfigs = glXChooseFBConfig(display, DefaultScreen(display), glxContextAttribs, &numConfigs);
+    if (fbConfigs == nullptr || numConfigs == 0) {
+        if (fbConfigs != nullptr) XFree(fbConfigs);
+        XCloseDisplay(display);
+        return 0;
+    }
+    GLXFBConfig fbConfig = fbConfigs[0];
+    XFree(fbConfigs);
+
+    XVisualInfo* visual = glXGetVisualFromFBConfig(display, fbConfig);
+    if (visual == nullptr) {
+        XCloseDisplay(display);
+        return 0;
+    }
+
+    XSetWindowAttributes setWindowAttributes {};
+    setWindowAttributes.event_mask = StructureNotifyMask;
+    setWindowAttributes.border_pixel = 0;
+    setWindowAttributes.colormap = XCreateColormap(display, RootWindow(display, visual->screen), visual->visual, AllocNone);
+    const int setWindowAttributesMask = CWBorderPixel | CWColormap | CWEventMask;
+
+    Window window = XCreateWindow(
+        display,
+        RootWindow(display, visual->screen),
+        0,
+        0,
+        1280,
+        720,
+        0,
+        visual->depth,
+        InputOutput,
+        visual->visual,
+        setWindowAttributesMask,
+        &setWindowAttributes
+    );
+    XFree(visual);
+
+    GLXWindow surface = glXCreateWindow(display, fbConfig, window, nullptr);
+    if (surface == 0) {
+        XDestroyWindow(display, window);
+        XCloseDisplay(display);
+        return 0;
+    }
+
+    GLXContext context = glXCreateNewContext(display, fbConfig, GLX_RGBA_TYPE, nullptr, True);
+    if (context == nullptr) {
+        glXDestroyWindow(display, surface);
+        XDestroyWindow(display, window);
+        XCloseDisplay(display);
+        return 0;
+    }
+
+    XMapWindow(display, window);
+    XEvent event;
+    XIfEvent(display, &event, waitForWindow, (XPointer)window);
+
+    return ptrToJlong(new TestGlContextJvm { display, surface, context, window });
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nGetFinalizer
+(JNIEnv* env, jclass jclass) {
+    return ptrToJlong(reinterpret_cast<void*>(deleteTestGlContextJvm));
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nMakeCurrent
+(JNIEnv* env, jclass jclass, jlong ptr) {
+    auto* instance = reinterpret_cast<TestGlContextJvm*>(static_cast<uintptr_t>(ptr));
+    if (instance != nullptr) {
+        glXMakeContextCurrent(instance->display, instance->surface, instance->surface, instance->context);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nSwapBuffers
+(JNIEnv* env, jclass jclass, jlong ptr) {
+    auto* instance = reinterpret_cast<TestGlContextJvm*>(static_cast<uintptr_t>(ptr));
+    if (instance != nullptr) {
+        glXSwapBuffers(instance->display, instance->surface);
+    }
+}
+#else
+extern "C" JNIEXPORT jlong JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nCreate
+(JNIEnv* env, jclass jclass) {
+    return 0;
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nGetFinalizer
+(JNIEnv* env, jclass jclass) {
+    return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nMakeCurrent
+(JNIEnv* env, jclass jclass, jlong ptr) {}
+
+extern "C" JNIEXPORT void JNICALL Java_org_jetbrains_skiko_tests_TestHelpersKt_TestGlContext_1nSwapBuffers
+(JNIEnv* env, jclass jclass, jlong ptr) {}
+#endif
